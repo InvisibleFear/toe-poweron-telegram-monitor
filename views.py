@@ -1,4 +1,4 @@
-"""Що бачить людина: графік для адреси, екрани «Адреси» й «Налаштування», планові/аварійні відключення."""
+    """Що бачить людина: графік для адреси, екрани «Адреси» й «Налаштування», планові/аварійні відключення."""
 import asyncio
 import json
 import re
@@ -52,6 +52,19 @@ PHOTO_CACHE: dict = {}
 
 
 _ADDR_LOCKS: dict = defaultdict(asyncio.Lock)
+
+
+async def refresh_accidents(city_id: int, street_id: int) -> None:
+    """Оновлює аварії вулиці. Усунуті (зниклі з сайту) прибираються."""
+    try:
+        found = await api.accidents(city_id, street_id)
+    except ToeApiError as e:
+        log.warning("accidents %s/%s: %s", city_id, street_id, e)
+        return
+    db.drop_accidents(city_id, street_id)
+    # «Застосування ГПВ» — це звичайні погодинні відключення, про них бот і так повідомляє
+    db.put_events([e for e in found if "гпв" not in e["comment"].lower()])
+    db.c.commit()
 
 
 async def ensure_addr(sub) -> None:
@@ -250,7 +263,8 @@ def sub_events(sub, now: datetime) -> list:
     mine = norm_house(sub["building"])
     out = []
     for e in db.street_events(sub["city_id"], sub["street_id"]):
-        if mine not in {norm_house(b) for b in e["buildings"].split(",") if b.strip()}:
+        houses = {norm_house(b) for b in e["buildings"].split(",") if b.strip()}
+        if houses and mine not in houses:
             continue
         end = _ev_dt(e["end"]) or (_ev_dt(e["start"]) + timedelta(hours=12))
         if end > now:
