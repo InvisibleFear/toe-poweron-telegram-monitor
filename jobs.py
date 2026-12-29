@@ -13,7 +13,7 @@ from toe_api import ToeApiError
 
 from common import REMIND_SLACK_MIN, _SEND_GAP, alert_admin, api, db, log, quiet_for, safe_send
 from views import (PLANNED_EVERY_MIN, REMIND_CHOICES, SITE_DOWN_ALERT_MIN, _ev_range, events_lines,
-                   refresh_accidents, refresh_addr, refresh_planned, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
+                   overdue, refresh_accidents, refresh_addr, refresh_planned, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
 
 
 # ---------- фонові завдання ----------
@@ -188,7 +188,9 @@ async def events_job(ctx) -> None:
             else:
                 head = "🚨 <b>Аварійне відключення за вашою адресою</b>"
             text = f"{head}\n\n⏱ {_ev_range(e, now).capitalize()}"
-            if e["kind"] == "acc" and e["end"]:
+            if overdue(e, now):
+                text += "\n⚠️ Очікуваний час увімкнення минув, але на сайті аварія ще є"
+            elif e["kind"] == "acc" and e["end"]:
                 text += " (орієнтовно)"
             if e["comment"]:
                 text += f"\n📝 {html.escape(e['comment'][:200])}"

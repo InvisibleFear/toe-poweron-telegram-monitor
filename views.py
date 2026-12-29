@@ -306,12 +306,17 @@ def sub_events(sub, now: datetime) -> list:
     return out
 
 
+def overdue(e, now: datetime) -> bool:
+    """Аварія ще на сайті, хоча очікуваний час увімкнення вже минув."""
+    return e["kind"] == "acc" and bool(e["end"]) and _ev_dt(e["end"]) <= now
+
+
 def events_lines(sub, now: datetime) -> list:
     lines = []
     for e in sub_events(sub, now):
         name = "Планові роботи" if e["kind"] == "plan" else "Аварійне відключення"
         line = f"{EVENT_ICON[e['kind']]} <b>{name}</b>: {_ev_range(e, now)}"
-        if e["kind"] == "acc" and e["end"] and _ev_dt(e["end"]) <= now:
+        if overdue(e, now):
             line += " — очікуваний час минув, на сайті аварія ще є"
         lines.append(line)
     return lines

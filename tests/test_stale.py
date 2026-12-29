@@ -57,3 +57,21 @@ def test_removed_schedule_needs_two_checks(monkeypatch):
     assert not bot.db.get_days(KEY)
     item = jobs.queue_broadcast(KEY, [(day, "removed")], datetime.now(bot.TZ))
     assert item["urgent"] and "Графік прибрано" in item["header"]
+
+
+def test_overdue_alert_says_time_passed(monkeypatch):
+    sent = []
+
+    async def nothing(*a):
+        return None
+
+    async def fake_send(ctx, chat_id, text, **k):
+        sent.append(text)
+
+    monkeypatch.setattr(jobs, "refresh_accidents", nothing)
+    monkeypatch.setattr(jobs, "refresh_planned", nothing)
+    monkeypatch.setattr(jobs, "safe_send", fake_send)
+    _sub()
+    bot.db.put_events([_event("acc", -timedelta(minutes=30))])
+    run(jobs.events_job(None))
+    assert "минув" in sent[0] and "орієнтовно" not in sent[0]
