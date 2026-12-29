@@ -151,7 +151,7 @@ class FakeApi:
     async def planned(self, city_id, street_id, days=7):
         return []
 
-    async def accidents(self, max_pages=5):
+    async def accidents(self, city_id, street_id, max_pages=5):
         return []
 
     async def close(self):
