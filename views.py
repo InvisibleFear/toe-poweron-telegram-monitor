@@ -12,7 +12,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from db import MAX_ADDRESSES
-from schedule import TZ, render_days, schedule_text, times_hash
+from schedule import TZ, render_days, schedule_text, times_hash, now_off
 from toe_api import ToeApiError
 
 from common import NIGHT_FROM, NIGHT_TO, api, db, kb_for, log, norm_house, safe_send
@@ -126,14 +126,29 @@ def share_button(bot_username: str) -> InlineKeyboardButton:
                                 url=f"https://t.me/share/url?url={quote(link)}&text={quote(SHARE_TEXT)}")
 
 
+def sub_state(sub) -> str:
+    """Короткий поточний стан для адреси: '🔴 немає' або '🟢 є'. Порожній, якщо даних немає."""
+    days = db.get_days(db.key_of(sub))
+    if not days:
+        return ""
+    now = datetime.now(TZ)
+    return "🔴 немає" if now_off(days, now) else "🟢 є"
+
+
 def addresses_view(chat_id: int, bot_username: str = "") -> tuple[str, InlineKeyboardMarkup]:
     subs = db.subs(chat_id)
     if subs:
         text = "🏠 <b>Ваші адреси</b>\nНатисніть на адресу, щоб побачити графік, або 🗑, щоб видалити."
     else:
         text = "🏠 У вас ще немає адрес."
-    rows = [[InlineKeyboardButton(f"📍 {short_label(s)}", callback_data=f"show:{s['id']}"),
-             InlineKeyboardButton("🗑", callback_data=f"del:{s['id']}")] for s in subs]
+    rows = []
+    for s in subs:
+        label = f"📍 {short_label(s)}"
+        st = sub_state(s)
+        if st:
+            label += f" — {st}"
+        rows.append([InlineKeyboardButton(label, callback_data=f"show:{s['id']}"),
+                     InlineKeyboardButton("🗑", callback_data=f"del:{s['id']}")])
     if len(subs) < MAX_ADDRESSES:
         rows.append([InlineKeyboardButton("➕ Додати адресу", callback_data="add")])
     rows.append([InlineKeyboardButton("⚙️ Налаштування", callback_data="set")])

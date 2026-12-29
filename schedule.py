@@ -147,6 +147,14 @@ def status_text(days: dict, now: datetime) -> str:
     return line
 
 
+def now_off(days: dict, now: datetime) -> bool:
+    """Чи зараз без світла (відключення) за графіком."""
+    for a, b in intervals(days, OFF):
+        if a <= now < b:
+            return True
+    return False
+
+
 def schedule_text(days: dict, address: str, group: str, now: datetime) -> str:
     today = now.date()
     head = f"⚡ Черга <b>{html.escape(group)}</b>"
