@@ -1,0 +1,115 @@
+name: Power outage bot
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # запасний варіант: якщо ланцюжок запусків обірветься
+  workflow_dispatch:          # кнопка «Run workflow» для ручного запуску
+
+# одночасно працює лише один запуск, наступний чекає в черзі
+concurrency:
+  group: power-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # для кешу стану і щоб GitHub не вимкнув розклад через 60 днів
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Відновити стан бота
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Кешу немає — взяти останню резервну копію
+        if: hashFiles('state.enc') == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          art=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            -q '[.artifacts[] | select(.name | startswith("backup-")) | select(.expired | not)]
+                | sort_by(.created_at) | last | "\(.workflow_run.id) \(.name)"' || true)
+          if [ -n "$art" ] && [ "$art" != "null null" ]; then
+            set -- $art
+            gh run download "$1" --repo "$GITHUB_REPOSITORY" -n "$2" -D restore \
+              && mv restore/state.enc state.enc && echo "RESTORED=1" >> "$GITHUB_ENV" \
+              && echo "Відновлено з резервної копії $2"
+          else
+            echo "Резервних копій немає — починаю з нуля"
+          fi
+
+      - name: Розшифрувати стан
+        env:
+          KEY: ${{ secrets.BOT_TOKEN }}
+        run: |
+          mkdir -p state
+          if [ -f state.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in state.enc | tar xz \
+              || echo "Старий стан не вдалося прочитати — починаю з нуля"
+          fi
+
+      - name: Запустити бота
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          RUN_MINUTES: "25"
+          CHECK_INTERVAL_MIN: "10"
+          REMIND_BEFORE_MIN: "30"
+          REMIND_SLACK_MIN: "0"
+        run: python run_once.py
+
+      - name: Зашифрувати стан
+        if: always()
+        env:
+          KEY: ${{ secrets.BOT_TOKEN }}
+        run: tar cz state | openssl enc -aes-256-cbc -pbkdf2 -pass env:KEY -out state.enc
+
+      - name: Зберегти стан бота
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.enc
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Дата для резервної копії
+        if: always()
+        run: echo "DAY=$(date -u +%F)" >> "$GITHUB_ENV"
+
+      - name: Резервна копія (одна на добу, зберігається 30 днів, зашифрована)
+        if: always() && hashFiles('state.enc') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ env.DAY }}
+          path: state.enc
+          retention-days: 30
+          overwrite: true
+
+      - name: Прибрати старі копії стану й не дати GitHub вимкнути розклад
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --key state- --sort created_at --order desc \
+            --limit 100 --json id -q '.[5:][].id' | xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY" || true
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/bot.yml/enable" || true
+
+      - name: Запустити наступний запуск (бот працює без перерв)
+        if: ${{ !cancelled() }}   # щоб зупинити бота — скасуйте запуск у вкладці Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --repo "$GITHUB_REPOSITORY" --ref main
