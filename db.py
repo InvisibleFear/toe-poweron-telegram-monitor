@@ -225,6 +225,9 @@ class DB:
                  e["comment"]))
         self.c.commit()
 
+    def drop_accidents(self, city_id: int, street_id: int) -> None:
+        self.c.execute("DELETE FROM events WHERE kind='acc' AND city_id=? AND street_id=?", (city_id, street_id))
+
     def street_events(self, city_id: int, street_id: int) -> list:
         return self.c.execute("SELECT * FROM events WHERE city_id=? AND street_id=? ORDER BY start",
                               (city_id, street_id)).fetchall()
