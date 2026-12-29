@@ -13,7 +13,7 @@ from toe_api import ToeApiError
 
 from common import REMIND_SLACK_MIN, _SEND_GAP, alert_admin, api, db, log, quiet_for, safe_send
 from views import (PLANNED_EVERY_MIN, REMIND_CHOICES, SITE_DOWN_ALERT_MIN, _ev_range, events_lines,
-                   refresh_addr, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
+                   refresh_accidents, refresh_addr, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
 
 
 # ---------- фонові завдання ----------
@@ -175,12 +175,9 @@ async def events_job(ctx) -> None:
                 log.warning("planned %s/%s: %s", city_id, street_id, e)
             await asyncio.sleep(0.5)
         db.meta_set("planned_at", now.isoformat())
-    try:
-        # «Застосування ГПВ» — це звичайні погодинні відключення, про них бот і так повідомляє
-        db.put_events([e for e in await api.accidents()
-                       if (e["city_id"], e["street_id"]) in streets and "гпв" not in e["comment"].lower()])
-    except ToeApiError as e:
-        log.warning("accidents: %s", e)
+    for city_id, street_id in sorted(streets):
+        await refresh_accidents(city_id, street_id)
+        await asyncio.sleep(0.5)
     for sub in db.active_subs():
         for e in sub_events(sub, now):
             k = f"{sub['id']}|{e['id']}|{e['start']}|{e['end']}"
