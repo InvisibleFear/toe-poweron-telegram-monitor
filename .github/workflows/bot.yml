@@ -67,7 +67,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           RUN_MINUTES: "25"
-          CHECK_INTERVAL_MIN: "10"
+          CHECK_INTERVAL_MIN: "5"
           REMIND_BEFORE_MIN: "30"
           REMIND_SLACK_MIN: "0"
         run: python run_once.py
