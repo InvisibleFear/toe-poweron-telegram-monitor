@@ -168,6 +168,8 @@ def schedule_text(days: dict, address: str, group: str, now: datetime) -> str:
     for d in shown:
         total = sum(minutes_between(a, b) for a, b in intervals({d: days[d]}, OFF))
         totals.append(f"⏱ Без світла {day_title(d, today).split(',')[0]}: <b>{fmt_dur(total) if total else '0 год'}</b>")
+        for a, b in intervals({d: days[d]}, MAYBE):
+            totals.append(f"🟡 Можливе відключення {fmt_range(a, b)}")
     if str(today + timedelta(days=1)) not in days:
         totals.append("<i>Графік на завтра ще не опубліковано.</i>")
     parts.append("\n".join(totals))
