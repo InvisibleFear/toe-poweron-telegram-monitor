@@ -16,7 +16,7 @@ from toe_api import ToeApiError, not_in_schedule, resolve_group
 from common import (BTN_ADDRESS, BTN_BROADCAST, BTN_MUTE, BTN_SCHEDULE, CITY, HOUSE, MAX_BUTTONS, OLD_ADDRESS,
                     OLD_MUTE, SETTINGS_TEXTS, STREET, _throttle, alert_admin, api, db, kb_for, keyboard, log,
                     norm, norm_house, otg_name, quiet_for, safe_send, tokens)
-from views import (REMIND_CHOICES, WAKE_CHOICES, addresses_view, ensure_addr, refresh_accidents, send_schedule, settings_view,
+from views import (REMIND_CHOICES, WAKE_CHOICES, addresses_view, ensure_addr, refresh_street, send_schedule, settings_view,
                    share_button, short_label, show_one, update_live_counter)
 
 
@@ -277,8 +277,7 @@ async def save_sub(ctx, chat_id: int, target: int, city_id: int, street_id: int,
             parse_mode=ParseMode.HTML, reply_markup=kb,
         )
     sub = db.sub(chat_id, sub_id)
-    if city_id:
-        await refresh_accidents(city_id, street_id)
+    await refresh_street(city_id, street_id)
     await ensure_addr(sub)
     await send_schedule(ctx, sub)
     return ConversationHandler.END
@@ -701,6 +700,7 @@ async def finish_group(ctx, chat_id: int, gid: int, sub_id, why: str, address: s
                  f"{what} (вночі — без звуку).",
         parse_mode=ParseMode.HTML, reply_markup=kb)
     sub = db.sub(gid, sub_id)
+    await refresh_street(sub["city_id"], sub["street_id"])
     await ensure_addr(sub)
     await send_schedule(ctx, sub, "👋 Тепер я надсилатиму сюди графік відключень і нагадування.")
     text, pkb = group_panel_view(gid, await _group_title(ctx.bot, gid))

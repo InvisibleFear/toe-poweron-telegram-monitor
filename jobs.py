@@ -13,7 +13,7 @@ from toe_api import ToeApiError
 
 from common import REMIND_SLACK_MIN, _SEND_GAP, alert_admin, api, db, log, quiet_for, safe_send
 from views import (PLANNED_EVERY_MIN, REMIND_CHOICES, SITE_DOWN_ALERT_MIN, _ev_range, events_lines,
-                   refresh_accidents, refresh_addr, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
+                   refresh_accidents, refresh_addr, refresh_planned, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
 
 
 # ---------- фонові завдання ----------
@@ -75,14 +75,16 @@ def queue_broadcast(key: str, changes: list, now: datetime) -> dict:
     days = db.get_days(key)
     hashes = db.get_hashes(key)
     soon = now + timedelta(hours=URGENT_HOURS)
-    urgent = any(day <= str(now.date()) or any(st < soon for st, _ in intervals({day: days.get(day, {})}, OFF))
-                 for day, _ in changes)
+    urgent = any(kind == "removed" or day <= str(now.date()) or any(st < soon for st, _ in intervals({day: days.get(day, {})}, OFF))
+                 for day, kind in changes)
     item = {
         "key": key,
-        "sig": key + "|" + ",".join(f"{d}:{hashes.get(d, '')}" for d, _ in changes),
+        "sig": key + "|" + ",".join(f"{d}:{hashes.get(d) or 'gone-' + now.isoformat()}" for d, _ in changes),
         "day": max(d for d, _ in changes),
         "urgent": urgent,
         "header": "\n".join(
+            "❌ <b>Графік прибрано з сайту: " + html.escape(day_title(day, now.date())) + "</b>"
+            if kind == "removed" else
             ("📢 <b>Опубліковано графік на " if kind == "new" else "🔄 <b>Змінився графік на ")
             + html.escape(day_title(day, now.date())) + "</b>"
             for day, kind in changes),
@@ -169,10 +171,7 @@ async def events_job(ctx) -> None:
     last = db.meta_get("planned_at")
     if not last or now - datetime.fromisoformat(last) >= timedelta(minutes=PLANNED_EVERY_MIN):
         for city_id, street_id in sorted(streets):
-            try:
-                db.put_events(await api.planned(city_id, street_id))
-            except ToeApiError as e:
-                log.warning("planned %s/%s: %s", city_id, street_id, e)
+            await refresh_planned(city_id, street_id)
             await asyncio.sleep(0.5)
         db.meta_set("planned_at", now.isoformat())
     for city_id, street_id in sorted(streets):

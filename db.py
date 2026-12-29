@@ -225,8 +225,15 @@ class DB:
                  e["comment"]))
         self.c.commit()
 
-    def drop_accidents(self, city_id: int, street_id: int) -> None:
-        self.c.execute("DELETE FROM events WHERE kind='acc' AND city_id=? AND street_id=?", (city_id, street_id))
+    def drop_events(self, kind: str, city_id: int, street_id: int) -> None:
+        self.c.execute("DELETE FROM events WHERE kind=? AND city_id=? AND street_id=?", (kind, city_id, street_id))
+
+    def drop_day(self, addr_key: str, day: str) -> None:
+        """Графік прибрали з сайту: забуваємо його й усе, що завадило б повідомити про нову публікацію."""
+        self.c.execute("DELETE FROM schedules WHERE addr_key=? AND day=?", (addr_key, day))
+        self.c.execute("DELETE FROM sent WHERE key LIKE ?", (f"chg|{addr_key}|%{day}:%",))
+        self.c.execute("DELETE FROM meta WHERE key LIKE ?", (f"bcast:{addr_key}|%{day}:%",))
+        self.c.commit()
 
     def street_events(self, city_id: int, street_id: int) -> list:
         return self.c.execute("SELECT * FROM events WHERE city_id=? AND street_id=? ORDER BY start",

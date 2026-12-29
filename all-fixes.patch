@@ -1,0 +1,309 @@
+diff --git a/db.py b/db.py
+index 10a7981..77b3ced 100644
+--- a/db.py
++++ b/db.py
+@@ -225,8 +225,15 @@ class DB:
+                  e["comment"]))
+         self.c.commit()
+ 
+-    def drop_accidents(self, city_id: int, street_id: int) -> None:
+-        self.c.execute("DELETE FROM events WHERE kind='acc' AND city_id=? AND street_id=?", (city_id, street_id))
++    def drop_events(self, kind: str, city_id: int, street_id: int) -> None:
++        self.c.execute("DELETE FROM events WHERE kind=? AND city_id=? AND street_id=?", (kind, city_id, street_id))
++
++    def drop_day(self, addr_key: str, day: str) -> None:
++        """Графік прибрали з сайту: забуваємо його й усе, що завадило б повідомити про нову публікацію."""
++        self.c.execute("DELETE FROM schedules WHERE addr_key=? AND day=?", (addr_key, day))
++        self.c.execute("DELETE FROM sent WHERE key LIKE ?", (f"chg|{addr_key}|%{day}:%",))
++        self.c.execute("DELETE FROM meta WHERE key LIKE ?", (f"bcast:{addr_key}|%{day}:%",))
++        self.c.commit()
+ 
+     def street_events(self, city_id: int, street_id: int) -> list:
+         return self.c.execute("SELECT * FROM events WHERE city_id=? AND street_id=? ORDER BY start",
+diff --git a/handlers.py b/handlers.py
+index 4f95b7b..74d25bd 100644
+--- a/handlers.py
++++ b/handlers.py
+@@ -16,7 +16,7 @@ from toe_api import ToeApiError, not_in_schedule, resolve_group
+ from common import (BTN_ADDRESS, BTN_BROADCAST, BTN_MUTE, BTN_SCHEDULE, CITY, HOUSE, MAX_BUTTONS, OLD_ADDRESS,
+                     OLD_MUTE, SETTINGS_TEXTS, STREET, _throttle, alert_admin, api, db, kb_for, keyboard, log,
+                     norm, norm_house, otg_name, quiet_for, safe_send, tokens)
+-from views import (REMIND_CHOICES, WAKE_CHOICES, addresses_view, ensure_addr, refresh_accidents, send_schedule, settings_view,
++from views import (REMIND_CHOICES, WAKE_CHOICES, addresses_view, ensure_addr, refresh_street, send_schedule, settings_view,
+                    share_button, short_label, show_one, update_live_counter)
+ 
+ 
+@@ -277,8 +277,7 @@ async def save_sub(ctx, chat_id: int, target: int, city_id: int, street_id: int,
+             parse_mode=ParseMode.HTML, reply_markup=kb,
+         )
+     sub = db.sub(chat_id, sub_id)
+-    if city_id:
+-        await refresh_accidents(city_id, street_id)
++    await refresh_street(city_id, street_id)
+     await ensure_addr(sub)
+     await send_schedule(ctx, sub)
+     return ConversationHandler.END
+@@ -701,6 +700,7 @@ async def finish_group(ctx, chat_id: int, gid: int, sub_id, why: str, address: s
+                  f"{what} (вночі — без звуку).",
+         parse_mode=ParseMode.HTML, reply_markup=kb)
+     sub = db.sub(gid, sub_id)
++    await refresh_street(sub["city_id"], sub["street_id"])
+     await ensure_addr(sub)
+     await send_schedule(ctx, sub, "👋 Тепер я надсилатиму сюди графік відключень і нагадування.")
+     text, pkb = group_panel_view(gid, await _group_title(ctx.bot, gid))
+diff --git a/jobs.py b/jobs.py
+index ca892a3..acbe3b5 100644
+--- a/jobs.py
++++ b/jobs.py
+@@ -13,7 +13,7 @@ from toe_api import ToeApiError
+ 
+ from common import REMIND_SLACK_MIN, _SEND_GAP, alert_admin, api, db, log, quiet_for, safe_send
+ from views import (PLANNED_EVERY_MIN, REMIND_CHOICES, SITE_DOWN_ALERT_MIN, _ev_range, events_lines,
+-                   refresh_accidents, refresh_addr, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
++                   refresh_accidents, refresh_addr, refresh_planned, send_schedule, short_label, site_down_note, sub_events, update_live_counter)
+ 
+ 
+ # ---------- фонові завдання ----------
+@@ -75,14 +75,16 @@ def queue_broadcast(key: str, changes: list, now: datetime) -> dict:
+     days = db.get_days(key)
+     hashes = db.get_hashes(key)
+     soon = now + timedelta(hours=URGENT_HOURS)
+-    urgent = any(day <= str(now.date()) or any(st < soon for st, _ in intervals({day: days.get(day, {})}, OFF))
+-                 for day, _ in changes)
++    urgent = any(kind == "removed" or day <= str(now.date()) or any(st < soon for st, _ in intervals({day: days.get(day, {})}, OFF))
++                 for day, kind in changes)
+     item = {
+         "key": key,
+-        "sig": key + "|" + ",".join(f"{d}:{hashes.get(d, '')}" for d, _ in changes),
++        "sig": key + "|" + ",".join(f"{d}:{hashes.get(d) or 'gone-' + now.isoformat()}" for d, _ in changes),
+         "day": max(d for d, _ in changes),
+         "urgent": urgent,
+         "header": "\n".join(
++            "❌ <b>Графік прибрано з сайту: " + html.escape(day_title(day, now.date())) + "</b>"
++            if kind == "removed" else
+             ("📢 <b>Опубліковано графік на " if kind == "new" else "🔄 <b>Змінився графік на ")
+             + html.escape(day_title(day, now.date())) + "</b>"
+             for day, kind in changes),
+@@ -169,10 +171,7 @@ async def events_job(ctx) -> None:
+     last = db.meta_get("planned_at")
+     if not last or now - datetime.fromisoformat(last) >= timedelta(minutes=PLANNED_EVERY_MIN):
+         for city_id, street_id in sorted(streets):
+-            try:
+-                db.put_events(await api.planned(city_id, street_id))
+-            except ToeApiError as e:
+-                log.warning("planned %s/%s: %s", city_id, street_id, e)
++            await refresh_planned(city_id, street_id)
+             await asyncio.sleep(0.5)
+         db.meta_set("planned_at", now.isoformat())
+     for city_id, street_id in sorted(streets):
+diff --git a/tests/test_new_address.py b/tests/test_new_address.py
+new file mode 100644
+index 0000000..e4617ab
+--- /dev/null
++++ b/tests/test_new_address.py
+@@ -0,0 +1,53 @@
++from conftest import bot, run
++
++import handlers
++import views
++
++
++class Ctx:
++    class bot:
++        username = "b"
++
++
++def test_group_address_loads_events_at_once(monkeypatch):
++    calls = []
++
++    async def fake_street(city_id, street_id):
++        calls.append((city_id, street_id))
++
++    async def nothing(*a, **k):
++        return None
++
++    async def panel_title(*a):
++        return "G"
++
++    class Bot:
++        username = "b"
++        send_message = staticmethod(nothing)
++
++    monkeypatch.setattr(handlers, "refresh_street", fake_street)
++    monkeypatch.setattr(handlers, "ensure_addr", nothing)
++    monkeypatch.setattr(handlers, "send_schedule", nothing)
++    monkeypatch.setattr(handlers, "_group_title", panel_title)
++    sid, _ = bot.db.add_sub(-100, 10, 20, "84", "5.2", "Місто, вул. X, буд. 84")
++    ctx = Ctx()
++    ctx.bot = Bot()
++    run(handlers.finish_group(ctx, 1, -100, sid, "", "Місто, вул. X, буд. 84", "5.2"))
++    assert calls == [(10, 20)]
++
++
++def test_new_street_loads_accidents_and_plans(monkeypatch):
++    calls = []
++
++    class Api:
++        async def accidents(self, *a):
++            calls.append("acc")
++            return []
++
++        async def planned(self, *a):
++            calls.append("plan")
++            return []
++
++    monkeypatch.setattr(views, "api", Api())
++    run(views.refresh_street(10, 20))
++    assert calls == ["acc", "plan"]
+diff --git a/tests/test_stale.py b/tests/test_stale.py
+new file mode 100644
+index 0000000..2d64993
+--- /dev/null
++++ b/tests/test_stale.py
+@@ -0,0 +1,59 @@
++from datetime import datetime, timedelta
++
++from conftest import bot, run
++
++import jobs
++import views
++
++KEY = "grp|5.2"
++
++
++def _sub():
++    sid, _ = bot.db.add_sub(5, 10, 20, "84", "5.2", "Місто, вул. X, буд. 84")
++    return bot.db.sub(5, sid)
++
++
++def _event(kind, end):
++    now = datetime.now(bot.TZ)
++    f = "%Y-%m-%dT%H:%M"
++    return {"id": f"{kind}:1", "kind": kind, "city_id": 10, "street_id": 20, "buildings": "84",
++            "start": (now - timedelta(hours=3)).strftime(f), "end": (now + end).strftime(f), "comment": ""}
++
++
++def test_overdue_accident_still_shown():
++    sub = _sub()
++    bot.db.put_events([_event("acc", -timedelta(minutes=30))])
++    assert "очікуваний час минув" in views.events_lines(sub, datetime.now(bot.TZ))[0]
++
++
++def test_cancelled_plan_disappears(monkeypatch):
++    class NoEvents:
++        async def planned(self, *a):
++            return []
++
++        async def accidents(self, *a):
++            return []
++
++    monkeypatch.setattr(jobs, "api", NoEvents())
++    monkeypatch.setattr(views, "api", NoEvents())
++    sub = _sub()
++    bot.db.put_events([_event("plan", timedelta(hours=5))])
++    bot.db.meta_set("planned_at", "")
++    run(jobs.events_job(None))
++    assert not views.sub_events(sub, datetime.now(bot.TZ))
++
++
++def test_removed_schedule_needs_two_checks(monkeypatch):
++    class Empty:
++        async def schedule(self, *a):
++            return {}
++
++    monkeypatch.setattr(views, "api", Empty())
++    day = str(datetime.now(bot.TZ).date())
++    bot.db.put_day(KEY, day, "h", {"10:00": "1"})
++    bot.db.mark_addr(KEY)
++    assert run(views.refresh_addr(10, 20, "84", "5.2")) == []
++    assert run(views.refresh_addr(10, 20, "84", "5.2")) == [(day, "removed")]
++    assert not bot.db.get_days(KEY)
++    item = jobs.queue_broadcast(KEY, [(day, "removed")], datetime.now(bot.TZ))
++    assert item["urgent"] and "Графік прибрано" in item["header"]
+diff --git a/views.py b/views.py
+index 7cebca9..b1556e7 100644
+--- a/views.py
++++ b/views.py
+@@ -61,12 +61,30 @@ async def refresh_accidents(city_id: int, street_id: int) -> None:
+     except ToeApiError as e:
+         log.warning("accidents %s/%s: %s", city_id, street_id, e)
+         return
+-    db.drop_accidents(city_id, street_id)
++    db.drop_events("acc", city_id, street_id)
+     # «Застосування ГПВ» — це звичайні погодинні відключення, про них бот і так повідомляє
+     db.put_events([e for e in found if "гпв" not in e["comment"].lower()])
+     db.c.commit()
+ 
+ 
++async def refresh_planned(city_id: int, street_id: int) -> None:
++    """Оновлює планові роботи вулиці. Скасовані на сайті прибираються."""
++    try:
++        found = await api.planned(city_id, street_id)
++    except ToeApiError as e:
++        log.warning("planned %s/%s: %s", city_id, street_id, e)
++        return
++    db.drop_events("plan", city_id, street_id)
++    db.put_events(found)
++
++
++async def refresh_street(city_id: int, street_id: int) -> None:
++    """Для щойно доданої адреси: аварії й планові роботи одразу, не чекаючи перевірки."""
++    if city_id:
++        await refresh_accidents(city_id, street_id)
++        await refresh_planned(city_id, street_id)
++
++
+ async def ensure_addr(sub) -> None:
+     """Графік черги беремо з бази (його кожні 10 хв оновлює перевірка сайту). На сайт ідемо лише тоді,
+     коли цієї черги ще немає в базі — так тисячі натискань «Графік» не навантажують сайт обленерго,
+@@ -119,6 +137,18 @@ async def refresh_addr(city_id: int, street_id: int, building: str, grp: str) ->
+         if old.get(day) != h:
+             if not first:
+                 changes.append((day, "new" if day not in old else "changed"))
++    for day in sorted(old):
++        if day < today:
++            continue
++        mark = f"gone|{key}|{day}"
++        if day in fresh:
++            db.meta_set(mark, "")
++        elif not db.meta_get(mark):
++            db.meta_set(mark, "1")
++        else:
++            db.meta_set(mark, "")
++            db.drop_day(key, day)
++            changes.append((day, "removed"))
+     db.mark_addr(key)
+     return changes
+ 
+@@ -258,6 +288,9 @@ def _ev_range(e, now: datetime) -> str:
+ WEEKDAYS_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
+ 
+ 
++ACC_OVERDUE = timedelta(hours=24)
++
++
+ def sub_events(sub, now: datetime) -> list:
+     """Планові роботи й аварії саме для будинку цієї адреси, які ще не закінчились."""
+     mine = norm_house(sub["building"])
+@@ -267,7 +300,8 @@ def sub_events(sub, now: datetime) -> list:
+         if houses and mine not in houses:
+             continue
+         end = _ev_dt(e["end"]) or (_ev_dt(e["start"]) + timedelta(hours=12))
+-        if end > now:
++        # аварії в базі — лише ті, що досі є на сайті, тож прострочені ще показуємо (до доби)
++        if end + (ACC_OVERDUE if e["kind"] == "acc" else timedelta()) > now:
+             out.append(e)
+     return out
+ 
+@@ -276,7 +310,10 @@ def events_lines(sub, now: datetime) -> list:
+     lines = []
+     for e in sub_events(sub, now):
+         name = "Планові роботи" if e["kind"] == "plan" else "Аварійне відключення"
+-        lines.append(f"{EVENT_ICON[e['kind']]} <b>{name}</b>: {_ev_range(e, now)}")
++        line = f"{EVENT_ICON[e['kind']]} <b>{name}</b>: {_ev_range(e, now)}"
++        if e["kind"] == "acc" and e["end"] and _ev_dt(e["end"]) <= now:
++            line += " — очікуваний час минув, на сайті аварія ще є"
++        lines.append(line)
+     return lines
+ 
+ 

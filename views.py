@@ -61,10 +61,28 @@ async def refresh_accidents(city_id: int, street_id: int) -> None:
     except ToeApiError as e:
         log.warning("accidents %s/%s: %s", city_id, street_id, e)
         return
-    db.drop_accidents(city_id, street_id)
+    db.drop_events("acc", city_id, street_id)
     # «Застосування ГПВ» — це звичайні погодинні відключення, про них бот і так повідомляє
     db.put_events([e for e in found if "гпв" not in e["comment"].lower()])
     db.c.commit()
+
+
+async def refresh_planned(city_id: int, street_id: int) -> None:
+    """Оновлює планові роботи вулиці. Скасовані на сайті прибираються."""
+    try:
+        found = await api.planned(city_id, street_id)
+    except ToeApiError as e:
+        log.warning("planned %s/%s: %s", city_id, street_id, e)
+        return
+    db.drop_events("plan", city_id, street_id)
+    db.put_events(found)
+
+
+async def refresh_street(city_id: int, street_id: int) -> None:
+    """Для щойно доданої адреси: аварії й планові роботи одразу, не чекаючи перевірки."""
+    if city_id:
+        await refresh_accidents(city_id, street_id)
+        await refresh_planned(city_id, street_id)
 
 
 async def ensure_addr(sub) -> None:
@@ -119,6 +137,18 @@ async def refresh_addr(city_id: int, street_id: int, building: str, grp: str) ->
         if old.get(day) != h:
             if not first:
                 changes.append((day, "new" if day not in old else "changed"))
+    for day in sorted(old):
+        if day < today:
+            continue
+        mark = f"gone|{key}|{day}"
+        if day in fresh:
+            db.meta_set(mark, "")
+        elif not db.meta_get(mark):
+            db.meta_set(mark, "1")
+        else:
+            db.meta_set(mark, "")
+            db.drop_day(key, day)
+            changes.append((day, "removed"))
     db.mark_addr(key)
     return changes
 
@@ -258,6 +288,9 @@ def _ev_range(e, now: datetime) -> str:
 WEEKDAYS_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 
 
+ACC_OVERDUE = timedelta(hours=24)
+
+
 def sub_events(sub, now: datetime) -> list:
     """Планові роботи й аварії саме для будинку цієї адреси, які ще не закінчились."""
     mine = norm_house(sub["building"])
@@ -267,7 +300,8 @@ def sub_events(sub, now: datetime) -> list:
         if houses and mine not in houses:
             continue
         end = _ev_dt(e["end"]) or (_ev_dt(e["start"]) + timedelta(hours=12))
-        if end > now:
+        # аварії в базі — лише ті, що досі є на сайті, тож прострочені ще показуємо (до доби)
+        if end + (ACC_OVERDUE if e["kind"] == "acc" else timedelta()) > now:
             out.append(e)
     return out
 
@@ -276,7 +310,10 @@ def events_lines(sub, now: datetime) -> list:
     lines = []
     for e in sub_events(sub, now):
         name = "Планові роботи" if e["kind"] == "plan" else "Аварійне відключення"
-        lines.append(f"{EVENT_ICON[e['kind']]} <b>{name}</b>: {_ev_range(e, now)}")
+        line = f"{EVENT_ICON[e['kind']]} <b>{name}</b>: {_ev_range(e, now)}"
+        if e["kind"] == "acc" and e["end"] and _ev_dt(e["end"]) <= now:
+            line += " — очікуваний час минув, на сайті аварія ще є"
+        lines.append(line)
     return lines
 
 
