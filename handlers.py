@@ -68,6 +68,20 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     return CITY
 
 
+async def _picked(q, ctx, key: str):
+    """Вибраний варіант зі списку, або None, якщо кнопка зі старого пошуку."""
+    items = ctx.user_data.get(key) or []
+    i = int(q.data.split(":")[1])
+    shown = ctx.user_data.get(key + "_msg")  # повідомлення з актуальними кнопками
+    pressed = getattr(getattr(q, "message", None), "message_id", None)
+    if i >= len(items) or (shown and pressed != shown):
+        await q.answer("Ця кнопка застаріла. Скористайтеся останнім списком або напишіть назву ще раз.",
+                       show_alert=True)
+        return None
+    await q.answer()
+    return items[i]
+
+
 async def got_city(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.message.text.strip()
     try:
@@ -87,18 +101,21 @@ async def got_city(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         return CITY
     found = found[:MAX_BUTTONS]
     ctx.user_data["cities"] = found
-    await update.message.reply_text(
+    sent = await update.message.reply_text(
         "Оберіть населений пункт:",
         reply_markup=keyboard([(i, c.get("name", "?") + otg_name(c)) for i, c in enumerate(found)],
                               "city", 1),
     )
+    ctx.user_data["cities_msg"] = getattr(sent, "message_id", None)
     return CITY
 
 
 async def picked_city(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
-    await q.answer()
-    city = ctx.user_data.get("cities", [])[int(q.data.split(":")[1])]
+    city = await _picked(q, ctx, "cities")
+    if city is None:
+        return None  # лишаємося на тому самому кроці
+    ctx.user_data.pop("found_streets", None)  # вулиці попереднього міста більше не дійсні
     try:
         streets = await api.streets(city["id"])
     except (ToeApiError, KeyError) as e:
@@ -130,17 +147,20 @@ async def got_street(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         await update.message.reply_text(f"Знайдено {len(found)} вулиць — уточніть назву:")
         return STREET
     ctx.user_data["found_streets"] = found
-    await update.message.reply_text(
+    sent = await update.message.reply_text(
         "Оберіть вулицю:",
         reply_markup=keyboard([(i, s.get("name", "?")) for i, s in enumerate(found)], "street", 1),
     )
+    ctx.user_data["found_streets_msg"] = getattr(sent, "message_id", None)
     return STREET
 
 
 async def picked_street(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
-    await q.answer()
-    street = ctx.user_data.get("found_streets", [])[int(q.data.split(":")[1])]
+    street = await _picked(q, ctx, "found_streets")
+    if street is None:
+        return None
+    ctx.user_data.pop("found_houses", None)
     city = ctx.user_data["city"]
     try:
         houses = await api.buildings(city["id"], street["id"])
@@ -172,17 +192,19 @@ async def got_house(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         return HOUSE
     found = found[:MAX_BUTTONS * 2]
     ctx.user_data["found_houses"] = found
-    await update.message.reply_text(
+    sent = await update.message.reply_text(
         "Оберіть будинок:",
         reply_markup=keyboard([(i, h.get("buildingName", "?")) for i, h in enumerate(found)], "house", 4),
     )
+    ctx.user_data["found_houses_msg"] = getattr(sent, "message_id", None)
     return HOUSE
 
 
 async def picked_house(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
-    await q.answer()
-    house = ctx.user_data.get("found_houses", [])[int(q.data.split(":")[1])]
+    house = await _picked(q, ctx, "found_houses")
+    if house is None:
+        return None
     await q.edit_message_text(f"🏠 буд. {house.get('buildingName')}")
     return await finish(update, ctx, house)
 
