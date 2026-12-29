@@ -232,6 +232,8 @@ async def morning_job(ctx) -> None:
                     block.append(f"🔴 {spans}\n⏱ Без світла: <b>{fmt_dur(total)}</b>")
                 else:
                     block.append("🟢 Відключень не заплановано")
+                block += [f"🟡 Можливе відключення {fmt_range(a, b)}"
+                          for a, b in intervals({today: days[today]}, MAYBE)]
             block += events_lines(sub, now)
             parts.append("\n".join(block))
         note = site_down_note(now)
@@ -325,6 +327,14 @@ async def remind_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         days = db.get_days(key)
         offs = intervals(days, OFF)
         maybes = intervals(days, MAYBE)
+        # можливе відключення, не пов'язане з точним, — окреме нагадування
+        for a, b in maybes:
+            if any(b == st or a == en for st, en in offs):
+                continue
+            if now < a <= now + lead and due(users, a):
+                text = (f"🟡 <b>Через {{MINS}} хв можливе відключення світла</b>\n\n"
+                        f"Можливо не буде {fmt_range(a, b)} ({fmt_dur(minutes_between(a, b))})")
+                await remind(ctx, due(users, a), f"maybe|{a.isoformat()}", str(a.date()), text, a)
         for idx, (st, en) in enumerate(offs):
             dur = fmt_dur(minutes_between(st, en))
             # «10» перед відключенням = світло можуть вимкнути вже тоді
